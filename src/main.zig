@@ -354,9 +354,51 @@ const Daemon = struct {
     task_command: ?[]const []const u8 = null,
     pty_write_buf: std.ArrayList(u8) = .empty,
 
+    /// Title interceptor for OSC prefix injection.
+    title_interceptor: TitleInterceptor = .{},
+
+    /// Intercepts OSC title sequences (0/1/2) for optional prefix injection.
+    /// 
+    /// zmx doesn't add visual indicators by default — users opt in via env vars
+    /// like ZMX_SESSION in their shell prompt. We extend this pattern to window
+    /// titles: set ZMX_TITLE_PREFIX="⧖ - " to prepend a prefix.
+    ///
+    /// The interceptor buffers titles during escape sequence parsing, then
+    /// rewrites them when the parser returns to ground state (sequence complete).
+    /// this handles split/chunked sequences without regex.
+    const TitleInterceptor = struct {
+        title: std.ArrayList(u8) = .empty,
+        intercepted: bool = false,
+        /// Lazily initialized from ZMX_TITLE_PREFIX, cached to avoid repeated getenv
+        prefix: []const u8 = "",
+
+        pub fn deinit(self: *TitleInterceptor, alloc: std.mem.Allocator) void {
+            self.title.deinit(alloc);
+            if (self.prefix.len > 0) alloc.free(@constCast(self.prefix));
+        }
+
+        /// Lazy init from ZMX_TITLE_PREFIX; cached to avoid repeated getenv.
+        pub fn getPrefix(self: *TitleInterceptor, alloc: std.mem.Allocator) []const u8 {
+            // Already initialized (empty string literal has known address)
+            if (self.prefix.ptr != "".ptr) return self.prefix;
+            
+            self.prefix = if (posix.getenv("ZMX_TITLE_PREFIX")) |env_prefix|
+                alloc.dupe(u8, env_prefix) catch ""
+            else
+                ""; // Default: no prefix — users opt in like ZMX_SESSION
+            return self.prefix;
+        }
+
+        pub fn reset(self: *TitleInterceptor) void {
+            self.title.clearRetainingCapacity();
+            self.intercepted = false;
+        }
+    };
+
     pub fn deinit(self: *Daemon) void {
         self.clients.deinit(self.alloc);
         self.pty_write_buf.deinit(self.alloc);
+        self.title_interceptor.deinit(self.alloc);
         self.alloc.free(self.socket_path);
     }
 
@@ -1581,7 +1623,44 @@ fn daemonLoop(daemon: *Daemon, server_sock_fd: i32, pty_fd: i32) !void {
         .max_scrollback = daemon.cfg.max_scrollback,
     });
     defer term.deinit(daemon.alloc);
-    var vt_stream = term.vtStream();
+
+    // Get the terminal handler type via @TypeOf
+    const TermHandler = @TypeOf(term.vtHandler());
+
+    // Wraps ghostty-vt's handler to intercept .window_title actions.
+    // we can't modify the builtin handler, so we delegate all events to it
+    // while capturing title text. the parser state (.ground vs others) tells
+    // us when a sequence completes, handling split reads correctly.
+    const ZmxTitleHandler = struct {
+        daemon: *Daemon,
+        term_handler: TermHandler,
+
+        pub fn vt(
+            self: *@This(),
+            comptime tag: ghostty_vt.Stream(@This()).Action.Tag,
+            value: ghostty_vt.Stream(@This()).Action.Value(tag),
+        ) !void {
+            if (tag == .window_title) {
+                self.daemon.title_interceptor.intercepted = true;
+                self.daemon.title_interceptor.title.clearRetainingCapacity();
+                try self.daemon.title_interceptor.title.appendSlice(
+                    self.daemon.alloc,
+                    value.title,
+                );
+            }
+            try self.term_handler.vt(tag, value);
+        }
+
+        pub fn deinit(self: *@This()) void {
+            self.term_handler.deinit();
+        }
+    };
+
+    const zmx_handler = ZmxTitleHandler{
+        .daemon = daemon,
+        .term_handler = term.vtHandler(),
+    };
+    var vt_stream = ghostty_vt.Stream(ZmxTitleHandler).initAlloc(daemon.alloc, zmx_handler);
     defer vt_stream.deinit();
 
     daemon_loop: while (daemon.running) {
@@ -1704,6 +1783,40 @@ fn daemonLoop(daemon: *Daemon, server_sock_fd: i32, pty_fd: i32) !void {
                             continue;
                         };
                         client.has_pending_output = true;
+                    }
+
+                    // If prefix is set and we captured a title, rewrite it.
+                    // the original sequence went out above; this sends the prefixed
+                    // version after, which terminals apply as an override.
+                    // we wait for .ground state to ensure we have the complete title
+                    // even if it arrived across multiple PTY reads.
+                    const prefix = daemon.title_interceptor.getPrefix(daemon.alloc);
+                    if (daemon.title_interceptor.intercepted and
+                        prefix.len > 0 and
+                        vt_stream.parser.state == .ground)
+                    {
+                        var rewritten_title: std.ArrayList(u8) = .empty;
+                        defer rewritten_title.deinit(daemon.alloc);
+                        try rewritten_title.appendSlice(daemon.alloc, "\x1b]0;");
+                        try rewritten_title.appendSlice(daemon.alloc, prefix);
+                        try rewritten_title.appendSlice(daemon.alloc, daemon.title_interceptor.title.items);
+                        try rewritten_title.append(daemon.alloc, '\x07');
+
+                        for (daemon.clients.items) |client| {
+                            ipc.appendMessage(
+                                daemon.alloc,
+                                &client.write_buf,
+                                .Output,
+                                rewritten_title.items,
+                            ) catch |err| {
+                                std.log.warn(
+                                    "failed to buffer rewritten title for client err={s}",
+                                    .{@errorName(err)},
+                                );
+                            };
+                            client.has_pending_output = true;
+                        }
+                        daemon.title_interceptor.intercepted = false;
                     }
                 }
             }

@@ -173,6 +173,42 @@ description = "zmx session name"
 style = "bold magenta"
 ```
 
+## window title
+
+zmx can prefix window titles set by programs inside a session. set `ZMX_TITLE_PREFIX` to enable:
+
+```bash
+export ZMX_TITLE_PREFIX="⧖ - "
+```
+
+programs set titles via OSC 0/1/2 sequences. when prefixed, "nvim config.lua" becomes "⧖ - nvim config.lua" — easy to spot zmx sessions in terminal tabs.
+
+no prefix is added if unset — users opt in, like `ZMX_SESSION`.
+
+### fish
+
+Add to `~/.config/fish/config.fish`:
+
+```fish
+set -gx ZMX_TITLE_PREFIX "⧖ - "
+```
+
+### bash
+
+Add to `.bashrc`:
+
+```bash
+export ZMX_TITLE_PREFIX="⧖ - "
+```
+
+### zsh
+
+Add to `.zshrc`:
+
+```bash
+export ZMX_TITLE_PREFIX="⧖ - "
+```
+
 ## shell completion
 
 Shell auto-completion for `zmx` commands and session names can be enabled using the `completions` subcommand. Once configured, you'll get auto-complete for both local `zmx` commands and sessions:
