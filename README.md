@@ -173,6 +173,44 @@ description = "zmx session name"
 style = "bold magenta"
 ```
 
+## window title
+
+set window titles in your shell rc using `ZMX_SESSION` — same env var as your prompt:
+
+### fish
+
+Add to `~/.config/fish/config.fish`:
+
+```fish
+function fish_title --description 'Set window title'
+  if set -q ZMX_SESSION
+    echo "⧖ - $ZMX_SESSION"
+  end
+end
+```
+
+### bash
+
+Add to `.bashrc`:
+
+```bash
+if [[ -n $ZMX_SESSION ]]; then
+  PROMPT_COMMAND="echo -ne '\033]0;⧖ - $ZMX_SESSION\007';${PROMPT_COMMAND:-}"
+fi
+```
+
+### zsh
+
+Add to `.zshrc`:
+
+```zsh
+if [[ -n $ZMX_SESSION ]]; then
+  precmd() { echo -ne "\033]0;⧖ - $ZMX_SESSION\007" }
+fi
+```
+
+programs like `nvim` will override the title while running — that's expected. the shell resets it when they exit.
+
 ## shell completion
 
 Shell auto-completion for `zmx` commands and session names can be enabled using the `completions` subcommand. Once configured, you'll get auto-complete for both local `zmx` commands and sessions:
