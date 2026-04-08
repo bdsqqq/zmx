@@ -175,22 +175,18 @@ style = "bold magenta"
 
 ## window title
 
-zmx can prefix window titles set by programs inside a session. set `ZMX_TITLE_PREFIX` to enable:
-
-```bash
-export ZMX_TITLE_PREFIX="⧖ - "
-```
-
-programs set titles via OSC 0/1/2 sequences. when prefixed, "nvim config.lua" becomes "⧖ - nvim config.lua" — easy to spot zmx sessions in terminal tabs.
-
-no prefix is added if unset — users opt in, like `ZMX_SESSION`.
+set window titles in your shell rc using `ZMX_SESSION` — same env var as your prompt:
 
 ### fish
 
 Add to `~/.config/fish/config.fish`:
 
 ```fish
-set -gx ZMX_TITLE_PREFIX "⧖ - "
+function fish_title --description 'Set window title'
+  if set -q ZMX_SESSION
+    echo "⧖ - $ZMX_SESSION"
+  end
+end
 ```
 
 ### bash
@@ -198,16 +194,22 @@ set -gx ZMX_TITLE_PREFIX "⧖ - "
 Add to `.bashrc`:
 
 ```bash
-export ZMX_TITLE_PREFIX="⧖ - "
+if [[ -n $ZMX_SESSION ]]; then
+  PROMPT_COMMAND="echo -ne '\033]0;⧖ - $ZMX_SESSION\007';${PROMPT_COMMAND:-}"
+fi
 ```
 
 ### zsh
 
 Add to `.zshrc`:
 
-```bash
-export ZMX_TITLE_PREFIX="⧖ - "
+```zsh
+if [[ -n $ZMX_SESSION ]]; then
+  precmd() { echo -ne "\033]0;⧖ - $ZMX_SESSION\007" }
+fi
 ```
+
+programs like `nvim` will override the title while running — that's expected. the shell resets it when they exit.
 
 ## shell completion
 
